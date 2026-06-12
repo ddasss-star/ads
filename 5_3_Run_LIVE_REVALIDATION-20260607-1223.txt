@@ -1,0 +1,152 @@
+﻿Sub Run_LIVE_REVALIDATION()
+
+    Dim pythonPath As String
+    Dim scriptPath As String
+    Dim shellCmd As String
+
+    Dim wsh As Object
+    Dim waitCode As Long
+
+    Dim originalPath As String
+    Dim tempPath As String
+
+    ' 1. 원본 파일 경로 기억 및 임시 파일 경로 생성
+    originalPath = ThisWorkbook.FullName
+    tempPath = Replace(originalPath, ".xlsm", "_TEMP.xlsm")
+
+    ' 2. [핵심] 파일 잠금 해제를 위해 임시 파일로 다른 이름으로 저장
+    ' (기존에 임시 파일이 있어도 묻지 않고 덮어쓰도록 경고창을 잠시 끕니다)
+    Application.DisplayAlerts = False
+    ThisWorkbook.SaveAs Filename:=tempPath, FileFormat:=xlOpenXMLWorkbookMacroEnabled
+    Application.DisplayAlerts = True
+
+    ' ★ 이제 엑셀 프로그램은 _TEMP.xlsm을 붙잡고 있으므로, 
+    ' 바탕화면의 원본 WORK_LIVE.xlsm은 잠금이 해제되어 파이썬이 수정할 수 있게 됩니다.
+
+    ' Python 경로 자동 탐색 (3.9 ~ 3.13 대응)
+    Dim pyVersion As String
+    Dim pyBasePath As String
+    Dim fso2 As Object
+    Set fso2 = CreateObject("Scripting.FileSystemObject")
+
+    pythonPath = ""
+
+    ' 탐색 후보 경로 목록 (설치 방식별 대응)
+    Dim pyPaths(5) As String
+    pyPaths(0) = Environ("LOCALAPPDATA") & "\Programs\Python\"        ' 일반 설치
+    pyPaths(1) = Environ("LOCALAPPDATA") & "\Python\"                 ' pythoncore 방식
+    pyPaths(2) = Environ("APPDATA") & "\Python\"                      ' 유저 설치
+    pyPaths(3) = "C:\Python\"                                         ' 루트 설치
+    pyPaths(4) = "C:\Program Files\Python\"                           ' 전체 설치
+    pyPaths(5) = "C:\Program Files (x86)\Python\"                     ' 32bit 설치
+
+    Dim pi As Integer
+    Dim pyFolder2 As Object
+    Dim candidate As String
+
+    For pi = 0 To 5
+        If fso2.FolderExists(pyPaths(pi)) Then
+            ' 1depth 하위 폴더 탐색 (pythoncore-3.14-64 같은 구조 대응)
+            For Each pyFolder2 In fso2.GetFolder(pyPaths(pi)).SubFolders
+                candidate = pyFolder2.Path & "\python.exe"
+                If fso2.FileExists(candidate) Then
+                    pythonPath = candidate
+                End If
+            Next pyFolder2
+            ' 하위 폴더 없이 바로 python.exe 있는 경우
+            candidate = pyPaths(pi) & "python.exe"
+            If fso2.FileExists(candidate) Then
+                pythonPath = candidate
+            End If
+        End If
+        If pythonPath <> "" Then Exit For
+    Next pi
+
+    If pythonPath = "" Then
+        MsgBox "Python을 찾을 수 없습니다." & vbCrLf & _
+               "Python이 설치되어 있는지 확인하세요.", vbCritical
+        GoTo Cleanup
+    End If
+
+    ' PyCharm 프로젝트 폴더에서 .py 파일 자동 탐색
+    Dim pyProjectBase As String
+    Dim pyProjectFolder As Object
+    Dim pyFile As Object
+    Dim scriptName As String
+    
+    scriptName = "20260529-2319.py"
+    scriptPath = ""
+    pyProjectBase = Environ("USERPROFILE") & "\PycharmProjects\"
+    
+    ' PycharmProjects 폴더 없으면 PyCharmMiscProject 시도
+    If Not fso2.FolderExists(pyProjectBase) Then
+        pyProjectBase = Environ("USERPROFILE") & "\PyCharmMiscProject\"
+    End If
+
+    If fso2.FolderExists(pyProjectBase) Then
+
+        ' 1. 루트 바로 아래 탐색 (PyCharmMiscProject\20260529-2319.py)
+        For Each pyFile In fso2.GetFolder(pyProjectBase).Files
+            If LCase(pyFile.Name) = LCase(scriptName) Then
+                scriptPath = pyFile.Path
+                Exit For
+            End If
+        Next pyFile
+
+        ' 2. 하위 폴더 탐색 (PycharmProjects\20250522\20260529-2319.py)
+        If scriptPath = "" Then
+            For Each pyProjectFolder In fso2.GetFolder(pyProjectBase).SubFolders
+                For Each pyFile In pyProjectFolder.Files
+                    If LCase(pyFile.Name) = LCase(scriptName) Then
+                        scriptPath = pyFile.Path
+                        Exit For
+                    End If
+                Next pyFile
+                If scriptPath <> "" Then Exit For
+            Next pyProjectFolder
+        End If
+
+    End If
+
+    If scriptPath = "" Then
+        MsgBox "스크립트 파일(" & scriptName & ")을 찾을 수 없습니다." & vbCrLf & _
+               "PycharmProjects 또는 PyCharmMiscProject 폴더를 확인하세요.", vbCritical
+        GoTo Cleanup
+    End If
+
+    shellCmd = _
+        "cmd /c """"" & pythonPath & _
+        """ -X utf8 """ & scriptPath & _
+        """ """ & originalPath & _
+        """ ""LIVE""""
+
+    Set wsh = CreateObject("WScript.Shell")
+
+    ' 파이썬 실행 후 끝날 때까지 대기
+    waitCode = wsh.Run(shellCmd, 1, True)
+
+    ' 4. 파이썬 종료 후 후처리
+    If waitCode = 0 Then
+        
+        MsgBox "재검증 완료! 업데이트된 파일을 다시 엽니다.", vbInformation
+        
+        ' 파이썬이 깔끔하게 수정한 진짜 원본 파일을 엑셀로 다시 열기
+        Workbooks.Open originalPath
+        
+        ' 징검다리 역할을 했던 임시 파일(_TEMP)은 저장하지 않고 닫기
+        ThisWorkbook.Close SaveChanges:=False
+        
+    Else
+    
+        MsgBox "재검증 실패! 바탕화면의 python_error.txt 로그를 확인하세요.", vbCritical
+        
+    End If
+
+Cleanup:
+    Application.DisplayAlerts = True
+    Application.EnableEvents = True
+    Application.ScreenUpdating = True
+    Application.StatusBar = False
+    Exit Sub
+
+End Sub

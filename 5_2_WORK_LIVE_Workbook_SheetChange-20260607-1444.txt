@@ -1,0 +1,70 @@
+﻿Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
+
+    On Error GoTo SAFE_EXIT
+
+    If UCase(Trim(Sh.Name)) <> "WORK_LIVE" Then Exit Sub
+
+    Dim colGroup As Long
+    Dim colCollect As Long
+    Dim c As Long
+    Dim lastRow As Long
+    Dim targetGroupId As String
+    Dim newValue As Variant
+    Dim hdr As String
+    Dim r As Long
+
+    colGroup = 0
+    colCollect = 0
+
+    For c = 1 To Sh.Cells(1, Sh.Columns.Count).End(xlToLeft).Column
+
+        hdr = Replace(Replace(Replace(Trim(Sh.Cells(1, c).Value), " ", ""), vbCr, ""), vbLf, "")
+
+        If InStr(hdr, "GROUP_ID") > 0 Or InStr(hdr, "합포장") > 0 Then
+            colGroup = c
+        End If
+
+        If InStr(hdr, "배송비수금") > 0 _
+        Or InStr(hdr, "수금여부") > 0 Then
+            colCollect = c
+        End If
+
+    Next c
+
+    If colGroup = 0 Or colCollect = 0 Then Exit Sub
+
+    Dim rng As Range
+
+    Set rng = Intersect(Target, Sh.Columns(colCollect))
+
+    If rng Is Nothing Then Exit Sub
+
+    If rng.CountLarge > 1 Then Exit Sub
+
+    If rng.Row < 2 Then Exit Sub
+
+    Application.EnableEvents = False
+
+    targetGroupId = Trim(Sh.Cells(rng.Row, colGroup).Value)
+
+    If targetGroupId = "" Then GoTo SAFE_EXIT
+
+    newValue = rng.Value
+
+    lastRow = Sh.Cells(Sh.Rows.Count, "B").End(xlUp).Row
+
+    For r = 2 To lastRow
+
+        If Trim(Sh.Cells(r, colGroup).Value) = targetGroupId Then
+
+            Sh.Cells(r, colCollect).Value = newValue
+
+        End If
+
+    Next r
+
+SAFE_EXIT:
+
+    Application.EnableEvents = True
+
+End Sub

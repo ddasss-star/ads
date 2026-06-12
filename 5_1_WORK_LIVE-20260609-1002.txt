@@ -1,0 +1,230 @@
+﻿Sub BUILD_WORK_LIVE()
+    On Error GoTo ERR_HANDLER
+
+    Application.EnableEvents = False
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+
+    ThisWorkbook.Activate
+
+    Dim wsD As Worksheet
+    Dim wsL As Worksheet
+    Dim wsTemp As Worksheet
+    Dim wsPrevLive As Worksheet
+
+    Dim lastRowD As Long
+    Dim lastRowL As Long
+    Dim tempRow As Long
+    Dim outRow As Long
+    Dim r As Long
+    Dim hasBlocks As Boolean
+
+    ' ==============================================================================
+    ' [1단계] 기존 WORK_LIVE에서 여전히 BLOCK 상태인 데이터 추출 (보존 조치)
+    ' ==============================================================================
+    On Error Resume Next
+    Set wsL = ThisWorkbook.Sheets("WORK_LIVE")
+    On Error GoTo ERR_HANDLER
+
+    ' STATUS(상태값) 열 위치 동적 추적
+    Dim statusCol As Long
+    statusCol = 0
+    
+    Dim c As Long, cleanH As String
+    If Not wsL Is Nothing Then
+        wsL.Unprotect Password:=""
+        If wsL.AutoFilterMode Then wsL.AutoFilterMode = False
+        
+        For c = 1 To wsL.Cells(1, wsL.Columns.Count).End(xlToLeft).Column
+            cleanH = Replace(Replace(Replace(Trim(wsL.Cells(1, c).Value), " ", ""), vbCr, ""), vbLf, "")
+            If InStr(cleanH, "STATUS") > 0 Or InStr(cleanH, "상태값") > 0 Then
+                statusCol = c
+                Exit For
+            End If
+        Next c
+        
+        If statusCol = 0 Then statusCol = 78
+        
+        lastRowL = wsL.Cells(wsL.Rows.Count, "B").End(xlUp).Row
+
+        ' ★ BLOCK 행 추출용 배열
+        Dim tempBlocks() As Long
+        Dim tempCount As Long
+        tempCount = 0
+        ReDim tempBlocks(1 To lastRowL + 1)
+
+        ' ★ 기존 LIVE에서 BLOCK만 수집
+        For r = 2 To lastRowL
+            If Trim(wsL.Cells(r, statusCol).Value) = "BLOCK" Then
+                tempCount = tempCount + 1
+                tempBlocks(tempCount) = r
+                hasBlocks = True
+            End If
+        Next r
+
+        ' 추출된 BLOCK이 있다면 임시 시트에 대피
+        If hasBlocks Then
+            Set wsTemp = ThisWorkbook.Sheets.Add
+            tempRow = 1
+            Dim t As Long
+            For t = 1 To tempCount
+                wsL.Rows(tempBlocks(t)).Copy Destination:=wsTemp.Rows(tempRow)
+                tempRow = tempRow + 1
+            Next t
+        End If
+    End If
+
+    ' ==============================================================================
+    ' [2단계] WORK_LIVE 초기화 및 현재 SESSION 행만 복사
+    ' ==============================================================================
+    Set wsD = ThisWorkbook.Sheets("WORK_DYNAMIC")
+    lastRowD = wsD.Cells(wsD.Rows.Count, "B").End(xlUp).Row
+
+    If wsL Is Nothing Then
+        Set wsL = ThisWorkbook.Sheets.Add(After:=wsD)
+        wsL.Name = "WORK_LIVE"
+    Else
+        wsL.Cells.Clear
+        wsL.Cells.EntireColumn.Hidden = False
+        wsL.Cells.EntireRow.Hidden = False
+    End If
+
+    ' ⭕ 현재 SESSION_ID = WORK_DYNAMIC 마지막 행의 CA열(79) 값
+    Dim currentSessionID As String
+    currentSessionID = Trim(CStr(wsD.Cells(lastRowD, 79).Value))
+
+    ' 헤더 복사
+    wsD.Rows(1).Copy Destination:=wsL.Rows(1)
+
+    ' 현재 SESSION_ID 행만 복사
+    Dim dynR As Long
+    Dim liveR As Long
+    liveR = 2
+
+    For dynR = 2 To lastRowD
+        If Trim(CStr(wsD.Cells(dynR, 79).Value)) = currentSessionID Then
+            wsD.Rows(dynR).Copy Destination:=wsL.Rows(liveR)
+            liveR = liveR + 1
+        End If
+    Next dynR
+
+    ' lastRowD를 실제 복사된 마지막 행으로 갱신
+    lastRowD = liveR - 1
+
+    ' ==============================================================================
+    ' [3단계] 여전히 BLOCK인 과거 데이터 하단에 누적 (Append)
+    ' ==============================================================================
+    outRow = lastRowD + 1
+
+    If hasBlocks Then
+        wsTemp.Rows("1:" & tempRow - 1).Copy Destination:=wsL.Rows(outRow)
+        outRow = outRow + (tempRow - 1)
+
+        Application.DisplayAlerts = False
+        wsTemp.Delete
+        Application.DisplayAlerts = True
+    End If
+
+    lastRowL = wsL.Cells(wsL.Rows.Count, "B").End(xlUp).Row
+
+    ' ==============================================================================
+    ' [4단계] 헤더 재검색 및 열 번호 동적 매핑
+    ' ==============================================================================
+    Dim colIdx As Long
+    Dim colStatus As Long: colStatus = 0
+    Dim colGroup As Long: colGroup = 0
+    Dim colExtra As Long: colExtra = 0
+    Dim colCollect As Long: colCollect = 0
+    Dim colPaid As Long
+    Dim colMaxBox As Long
+    Dim colRecOut As Long: colRecOut = 0
+    Dim colRecBase As Long: colRecBase = 0
+    Dim colShipGroup As Long: colShipGroup = 0
+    Dim colBoxCount As Long: colBoxCount = 0
+    Dim colBoxNo As Long: colBoxNo = 0
+
+    For colIdx = 1 To wsL.Cells(1, wsL.Columns.Count).End(xlToLeft).Column
+        Dim rawHeader As String
+        rawHeader = Replace(Replace(Replace(Trim(wsL.Cells(1, colIdx).Value), " ", ""), vbCr, ""), vbLf, "")
+        
+        If InStr(rawHeader, "STATUS") > 0 Or InStr(rawHeader, "상태값") > 0 Then colStatus = colIdx
+        If InStr(rawHeader, "GROUP_ID") > 0 Or InStr(rawHeader, "합포장") > 0 Then colGroup = colIdx
+        If InStr(rawHeader, "EXTRA_COST") > 0 Or InStr(rawHeader, "추가배송비") > 0 Then colExtra = colIdx
+        If InStr(rawHeader, "배송비수금") > 0 Or InStr(rawHeader, "수금여부") > 0 Then colCollect = colIdx
+        If InStr(rawHeader, "수취인명(출력)") > 0 Or InStr(rawHeader, "RECEIVER_OUTPUT") > 0 Then colRecOut = colIdx
+        If InStr(rawHeader, "수취인명") > 0 And InStr(rawHeader, "출력") = 0 Then colRecBase = colIdx
+        If InStr(rawHeader, "SHIPPING_GROUP") > 0 Or InStr(rawHeader, "배송그룹") > 0 Then colShipGroup = colIdx
+        If InStr(rawHeader, "BOX_COUNT") > 0 Then colBoxCount = colIdx
+        If InStr(rawHeader, "BOX_NO") > 0 Or InStr(rawHeader, "박스번호") > 0 Or InStr(rawHeader, "박스순번") > 0 Then colBoxNo = colIdx
+        If InStr(rawHeader, "지불한배송비") > 0 Then colPaid = colIdx
+        If InStr(rawHeader, "MAX_BOX_COUNT") > 0 Then colMaxBox = colIdx
+    Next colIdx
+
+    If colBoxSeq > 0 Then wsL.Columns(colBoxSeq).EntireColumn.Locked = False
+    If colExtra > 0 Then wsL.Columns(colExtra).EntireColumn.Locked = False
+    If colCollect > 0 Then wsL.Columns(colCollect).EntireColumn.Locked = False
+    If colRecOut > 0 Then wsL.Columns(colRecOut).EntireColumn.Locked = False
+
+    ' =========================
+    ' 5. 지정된 열만 노출 (나머지 숨김)
+    ' =========================
+    wsL.Range("A1:BM1").WrapText = False
+
+    With wsL.Range("B:B, CA:CB")
+        .WrapText = False
+        .EntireColumn.AutoFit
+    End With
+
+    With wsL.Range("BN:BT, BW:CA, CC:CD")
+        .EntireColumn.AutoFit
+        .WrapText = True
+    End With
+
+    With wsL.Range("BO:BO, BY:BY, CC:CF")
+        .EntireColumn.AutoFit
+    End With
+
+    With wsL.Range("CB1:CD1")
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Interior.Color = RGB(68, 114, 196)
+        .Font.FontStyle = "Bold"
+        .Font.Color = RGB(255, 255, 255)
+    End With
+
+    With wsL.UsedRange.Borders
+        .LineStyle = xlContinuous
+        .Weight = xlThin
+    End With
+
+    With wsL.Range("CB:CB")
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+    End With
+
+    wsL.Range("A:BM,BQ:BQ,BS:BW,CA:CB").EntireColumn.Hidden = True
+
+    ' ==============================================================================
+    ' [6단계] 서식 및 유효성 설정
+    ' ==============================================================================
+    If colCollect > 0 And lastRowL >= 2 Then
+        With wsL.Range(wsL.Cells(2, colCollect), wsL.Cells(lastRowL, colCollect)).Validation
+            .Delete
+            .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Operator:=xlBetween, Formula1:="예,아니오"
+            .IgnoreBlank = True
+            .InCellDropdown = True
+        End With
+    End If
+
+SAFE_EXIT:
+    Application.ScreenUpdating = True
+    Application.Calculation = xlCalculationAutomatic
+    Application.EnableEvents = True
+    Exit Sub
+
+ERR_HANDLER:
+    Application.ScreenUpdating = True
+    Application.Calculation = xlCalculationAutomatic
+    Application.EnableEvents = True
+    MsgBox "오류 발생: " & Err.Description, vbCritical
+End Sub

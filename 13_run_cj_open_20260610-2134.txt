@@ -1,0 +1,44 @@
+﻿Sub BTN_CJ_OPEN()
+
+    Const TARGET_URL As String = "https://loisparcelp.cjlogistics.com/index.do"
+
+    Dim wsh As Object
+    Dim fso As Object
+    Set wsh = CreateObject("WScript.Shell")
+    Set fso = CreateObject("Scripting.FileSystemObject")
+
+    ' cj_focus.ps1 path
+    Dim psPath As String
+    psPath = ""
+    Dim psBases(1) As String
+    psBases(0) = Environ("USERPROFILE") & "\PycharmProjects\cj_focus.ps1"
+    psBases(1) = Environ("USERPROFILE") & "\PyCharmMiscProject\cj_focus.ps1"
+    Dim pi As Integer
+    For pi = 0 To 1
+        If fso.FileExists(psBases(pi)) Then psPath = psBases(pi): Exit For
+    Next pi
+
+    Dim result As String
+    result = "NOTFOUND"
+
+    If psPath <> "" Then
+        Dim tmpFile As String
+        tmpFile = Environ("TEMP") & "\cj_result.txt"
+        If fso.FileExists(tmpFile) Then fso.DeleteFile tmpFile
+        wsh.Run "cmd /c powershell -NoProfile -ExecutionPolicy Bypass -File """ & psPath & """ > """ & tmpFile & """", 0, True
+        If fso.FileExists(tmpFile) Then
+            Dim ts As Object
+            Set ts = fso.OpenTextFile(tmpFile, 1)
+            result = Trim(ts.ReadAll())
+            ts.Close
+            fso.DeleteFile tmpFile
+        End If
+    End If
+
+    If InStr(result, "OK") = 0 Then
+        ' No existing CJ tab found -> open new tab in normal Chrome
+        wsh.Run "chrome.exe --new-tab " & TARGET_URL, 1, False
+    End If
+    ' result = "OK" : existing CJ tab (even hidden) already focused, do nothing
+
+End Sub

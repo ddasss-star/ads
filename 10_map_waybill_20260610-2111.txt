@@ -1,0 +1,317 @@
+﻿import openpyxl
+import os
+import glob
+import re
+
+DESKTOP     = os.path.join(os.path.expanduser("~"), "Desktop")
+DOWNLOAD    = os.path.join(os.path.expanduser("~"), "Downloads")
+
+# 파일 자동 탐색
+master_files = glob.glob(os.path.join(DESKTOP, "*쇼핑몰별*.xlsm"))
+live_files   = glob.glob(os.path.join(DESKTOP, "*LIVE*.xlsm"))
+cj_files     = sorted(
+    glob.glob(os.path.join(DOWNLOAD, "파일접수 상세내역*.xls*")),
+    key=os.path.getmtime,
+    reverse=True
+)
+
+if not master_files:
+    print("❌ 쇼핑몰별 마스터 파일을 찾을 수 없습니다.")
+    exit(1)
+if not live_files:
+    print("❌ LIVE 파일을 찾을 수 없습니다.")
+    exit(1)
+if not cj_files:
+    print("❌ CJ 파일을 찾을 수 없습니다.")
+    exit(1)
+
+MASTER_PATH = master_files[0]
+LIVE_PATH   = live_files[0]
+CJ_PATH     = cj_files[0]
+
+print(f"▶ CJ 파일:    {os.path.basename(CJ_PATH)}")
+print(f"▶ LIVE 파일:  {os.path.basename(LIVE_PATH)}")
+print(f"▶ 마스터 파일: {os.path.basename(MASTER_PATH)}")
+
+# ── 열 번호 ───────────────────────────────────────
+# CJ 파일
+CJ_COL_WAYBILL  = 8   # H열 운송장번호
+CJ_COL_RECEIVER = 21  # U열 받는분성명
+CJ_COL_PHONE    = 22  # V열 전화번호
+CJ_COL_ADDRESS  = 24  # X열 주소
+
+# WORK_LIVE
+LIVE_COL_ORDER  = 2   # B열 상품주문번호
+LIVE_COL_GROUP  = 73  # BU열 GROUP_ID
+LIVE_COL_BOXSEQ = 76  # BX열 BOX_SEQ
+
+# 마스터 파일
+MASTER_SHEET      = "네이버 스마트스토어"
+MASTER_COL_ORDER  = 2  # B열 상품주문번호
+MASTER_COL_WAYBILL = 7 # G열 운송장번호
+
+def normalize(text):
+    """모든 공백 제거 및 영문 대문자 통일 (대소문자 구분 제거)"""
+    s = str(text or "").strip().upper()
+    s = re.sub(r"\s+", "", s)
+    return s
+
+
+def build_cj_group_id(receiver, phone, address):
+    """CJ 수취인명에서 브라켓 제거 후 GROUP_ID 조합"""
+    r = str(receiver or "").strip()
+    p = normalize(phone)
+    a = normalize(address)
+
+    # "홍길동 [1/2]" → "홍길동"
+    if "[" in r:
+        r = r[:r.index("[")].strip()
+    r = normalize(r)
+
+    return r + p + a
+
+
+def extract_box_seq(receiver):
+    """CJ 수취인명에서 BOX_SEQ 추출: "홍길동 [2/3]" → 2, 없으면 1"""
+    receiver_str = str(receiver or "").strip()
+    if "[" in receiver_str and "/" in receiver_str:
+        try:
+            bracket = receiver_str[receiver_str.index("[")+1 : receiver_str.index("]")]
+            return int(bracket.split("/")[0])
+        except:
+            return 1
+    return 1
+
+
+# ── 1. CJ 파일 읽기 ───────────────────────────────
+# { (group_id, box_seq) : [운송장번호1, 운송장번호2, ...] } -> 리스트로 변경하여 중복 방지
+print("\n▶ CJ 파일 읽는 중...")
+cj_groupbox_waybill = {}
+
+wb_cj = openpyxl.load_workbook(CJ_PATH, data_only=True)
+ws_cj = wb_cj.worksheets[0]
+
+for r in range(2, ws_cj.max_row + 1):
+    waybill  = ws_cj.cell(r, CJ_COL_WAYBILL).value
+    receiver = ws_cj.cell(r, CJ_COL_RECEIVER).value
+    phone    = ws_cj.cell(r, CJ_COL_PHONE).value
+    address  = ws_cj.cell(r, CJ_COL_ADDRESS).value
+
+    if not waybill:
+        continue
+
+    group_id = build_cj_group_id(receiver, phone, address)
+    if not group_id:
+        continue
+
+    box_seq = extract_box_seq(receiver)
+    key     = (group_id, box_seq)
+    waybill_str = str(waybill).strip()
+
+    # [수정] 여러 개의 송장이 있을 경우 리스트에 모두 추가
+    if key not in cj_groupbox_waybill:
+        cj_groupbox_waybill[key] = []
+    if waybill_str not in cj_groupbox_waybill[key]:
+        cj_groupbox_waybill[key].append(waybill_str)
+
+print(f"   CJ (GROUP_ID+BOX_SEQ) 그룹 수집: {len(cj_groupbox_waybill)}건")
+
+
+# ── 2. WORK_LIVE 읽기 ─────────────────────────────
+# { (group_id, box_seq) : [주문번호, ...] }
+print("\n▶ WORK_LIVE 읽는 중...")
+live_groupbox_orders = {}
+
+wb_live = openpyxl.load_workbook(LIVE_PATH, data_only=True, keep_vba=True)
+
+ws_live = None
+for sh in wb_live.sheetnames:
+    if "LIVE" in sh.upper():
+        ws_live = wb_live[sh]
+        break
+
+if ws_live is None:
+    print("❌ WORK_LIVE 시트를 찾을 수 없습니다.")
+    exit(1)
+
+for r in range(2, ws_live.max_row + 1):
+    order_no = ws_live.cell(r, LIVE_COL_ORDER).value
+    group_id = ws_live.cell(r, LIVE_COL_GROUP).value
+    box_seq  = ws_live.cell(r, LIVE_COL_BOXSEQ).value
+
+    if not order_no or not group_id:
+        continue
+
+    group_id_str = normalize(str(group_id))
+    order_no_str = str(order_no).strip()
+
+    try:
+        box_seq_int = int(box_seq) if box_seq else 1
+    except:
+        box_seq_int = 1
+
+    key = (group_id_str, box_seq_int)
+    if key not in live_groupbox_orders:
+        live_groupbox_orders[key] = []
+    if order_no_str not in live_groupbox_orders[key]:
+        live_groupbox_orders[key].append(order_no_str)
+
+print(f"   LIVE (GROUP_ID+BOX_SEQ) 수집: {len(live_groupbox_orders)}건")
+
+
+# ── 3. 매칭 → 주문번호별 운송장번호 확정 ──────────
+# { 주문번호 : [운송장번호1, 운송장번호2, ...] } -> 리스트로 변경하여 누적 수집
+print("\n▶ GROUP_ID+BOX_SEQ 매칭 중...")
+order_waybill_map = {}
+
+matched   = 0
+unmatched = []
+
+for (group_id, box_seq), waybills in cj_groupbox_waybill.items():
+    key = (group_id, box_seq)
+    if key in live_groupbox_orders:
+        orders = live_groupbox_orders[key]
+        for order_no in orders:
+            # [수정] 주문번호별로 매칭되는 모든 송장번호를 리스트에 누적
+            if order_no not in order_waybill_map:
+                order_waybill_map[order_no] = []
+            for wb in waybills:
+                if wb not in order_waybill_map[order_no]:
+                    order_waybill_map[order_no].append(wb)
+        matched += 1
+    else:
+        unmatched.append(f"{group_id[:15]}... 박스{box_seq}")
+
+print(f"   매칭 성공: {matched}건")
+if unmatched:
+    print(f"   매칭 실패: {len(unmatched)}건")
+    for u in unmatched[:5]:
+        print(f"     - {u}")
+
+
+# ── 4. 마스터 파일 G열 운송장번호 기록 ───────────
+print("\n▶ 마스터 파일 운송장번호 기록 중...")
+wb_master = openpyxl.load_workbook(MASTER_PATH, keep_vba=True)
+ws_master = wb_master[MASTER_SHEET]
+
+written   = 0
+not_found = []
+
+for r in range(2, ws_master.max_row + 1):
+    order_no = ws_master.cell(r, MASTER_COL_ORDER).value
+    if not order_no:
+        continue
+
+    order_no_str = str(order_no).strip()
+    if order_no_str in order_waybill_map:
+        # [수정] 수집된 여러 개의 송장 번호를 ", " 로 연결하여 셀에 한 번에 입력
+        waybills_list = order_waybill_map[order_no_str]
+        ws_master.cell(r, MASTER_COL_WAYBILL).value = "\n".join(waybills_list)
+        written += 1
+    else:
+        not_found.append(order_no_str)
+
+wb_master.save(MASTER_PATH)
+
+print(f"{'='*40}")
+print(f"✅ 완료!")
+print(f"   운송장번호 기록: {written}행")
+if not_found:
+    print(f"   마스터 미매칭:  {len(not_found)}건")
+    for n in not_found[:5]:
+        print(f"     - {n}")
+print(f"{'='*40}")
+
+# ── 송장 매핑 완료 후 발송 처리 팝업 ─────────────
+if written == 0:
+    print("⚠️ 매핑된 송장 없음 → 발송 처리 건너뜀")
+else:
+    import tkinter as tk
+    from tkinter import messagebox
+    import xlrd, xlwt
+    from xlutils.copy import copy as xl_copy
+
+    # 팝업 확인
+    root = tk.Tk()
+    root.title("발송 처리 확인")
+    root.geometry("350x210")
+    root.resizable(False, False)
+    root.lift()
+    root.attributes("-topmost", True)
+
+    result = {"confirmed": False}
+    var1 = tk.BooleanVar()
+    var2 = tk.BooleanVar()
+    var3 = tk.BooleanVar()
+
+    tk.Label(root, text="발송 처리 하시겠습니까?",
+             font=("맑은 고딕", 12, "bold")).pack(pady=10)
+    tk.Checkbutton(root, text="품절 상품 없음",
+                   variable=var1, font=("맑은 고딕", 10)).pack(anchor="w", padx=30)
+    tk.Checkbutton(root, text="발송 못한 송장 없음",
+                   variable=var2, font=("맑은 고딕", 10)).pack(anchor="w", padx=30)
+    tk.Checkbutton(root, text="방문수령/퀵서비스 없음",
+                   variable=var3, font=("맑은 고딕", 10)).pack(anchor="w", padx=30)
+
+    def on_confirm():
+        if not (var1.get() and var2.get() and var3.get()):
+            messagebox.showwarning("확인 필요", "3가지 항목을 모두 체크해주세요.")
+            return
+        result["confirmed"] = True
+        root.destroy()
+
+    def on_cancel():
+        root.destroy()
+
+    btn_frame = tk.Frame(root)
+    btn_frame.pack(pady=15)
+    tk.Button(btn_frame, text="확인", width=10,
+              command=on_confirm).pack(side="left", padx=5)
+    tk.Button(btn_frame, text="취소", width=10,
+              command=on_cancel).pack(side="left", padx=5)
+
+    root.mainloop()
+
+    if not result["confirmed"]:
+        print("⚠️ 발송 처리 취소됨")
+    else:
+        # 일괄발송 파일 탐색
+        send_files = glob.glob(os.path.join(DESKTOP, "스마트스토어택배송장 일괄발송*.xls*"))
+        if not send_files:
+            messagebox.showerror("오류", "일괄발송 파일을 찾을 수 없습니다.")
+        else:
+            send_path = send_files[0]
+            print(f"▶ 일괄발송 파일: {os.path.basename(send_path)}")
+
+            wb_master = openpyxl.load_workbook(MASTER_PATH, keep_vba=True)
+            ws_master = wb_master[MASTER_SHEET]
+
+            rb      = xlrd.open_workbook(send_path, formatting_info=True)
+            wb_send = xl_copy(rb)
+            ws_send = wb_send.get_sheet(0)
+
+            written_send = 0
+            send_row     = 1  # 0-based
+
+            for r in range(2, ws_master.max_row + 1):
+                order_no = ws_master.cell(r, MASTER_COL_ORDER).value    # B열
+                waybill  = ws_master.cell(r, MASTER_COL_WAYBILL).value  # G열
+
+                if not order_no or not waybill:
+                    continue
+
+                # "-" 제거 + 여러 송장이면 첫 번째만
+                waybill_str = str(waybill).strip().replace("-", "")
+                if "\n" in waybill_str:
+                    waybill_str = waybill_str.split("\n")[0].strip()
+
+                ws_send.write(send_row, 0, str(order_no).strip())  # A열
+                ws_send.write(send_row, 2, "택배,등기,소포")         # C열
+                ws_send.write(send_row, 3, waybill_str)             # D열
+                ws_send.write(send_row, 4, "CJ대한통운")             # E열
+                send_row     += 1
+                written_send += 1
+
+            wb_send.save(send_path)
+            print(f"✅ 일괄발송 파일 저장 완료 → {written_send}행")
+            messagebox.showinfo("완료", f"발송 처리 완료!\n총 {written_send}건 처리되었습니다.")

@@ -1,0 +1,186 @@
+import tkinter as tk
+from tkinter import messagebox
+import subprocess
+import os
+import glob
+import webbrowser
+import threading
+
+DESKTOP  = os.path.join(os.path.expanduser("~"), "Desktop")
+DOWNLOAD = os.path.join(os.path.expanduser("~"), "Downloads")
+
+# ── Python 경로 자동 탐색 ─────────────────────────
+import glob as _glob
+
+def find_python():
+    import os
+    candidates = [
+        os.path.join(os.environ.get("LOCALAPPDATA",""), "Programs", "Python"),
+        os.path.join(os.environ.get("LOCALAPPDATA",""), "Python"),
+        os.path.join(os.environ.get("APPDATA",""), "Python"),
+        "C:\\Python",
+        "C:\\Program Files\\Python",
+        "C:\\Program Files (x86)\\Python",
+    ]
+    for base in candidates:
+        if os.path.isdir(base):
+            for sub in os.listdir(base):
+                exe = os.path.join(base, sub, "python.exe")
+                if os.path.isfile(exe):
+                    return exe
+            exe = os.path.join(base, "python.exe")
+            if os.path.isfile(exe):
+                return exe
+    return None
+
+def find_script(name):
+    bases = [
+        os.path.join(os.environ.get("USERPROFILE",""), "PycharmProjects"),
+        os.path.join(os.environ.get("USERPROFILE",""), "PyCharmMiscProject"),
+    ]
+    for base in bases:
+        if not os.path.isdir(base):
+            continue
+        # 루트 바로 아래
+        p = os.path.join(base, name)
+        if os.path.isfile(p):
+            return p
+        # 하위 폴더
+        for sub in os.listdir(base):
+            p = os.path.join(base, sub, name)
+            if os.path.isfile(p):
+                return p
+    return None
+
+PYTHON_PATH   = find_python()
+MAP_SCRIPT    = find_script("map_waybill.py")
+SEND_SCRIPT   = find_script("send_process.py")
+LIVE_SCRIPT   = find_script("20260529-2319.py")
+CJ_FOCUS_PS1  = find_script("cj_focus.ps1")
+
+# ── 버튼 액션 ─────────────────────────────────────
+def run_send_process():
+    if not PYTHON_PATH or not SEND_SCRIPT:
+        messagebox.showerror("오류", "send_process.py 를 찾을 수 없습니다.")
+        return
+    subprocess.Popen([PYTHON_PATH, "-X", "utf8", SEND_SCRIPT])
+
+def run_cj_open():
+    # GUI 메인스레드를 막으면 PS1의 창 포커스(AttachThreadInput)와 데드락이 나므로
+    # 별도 스레드에서 실행한다.
+    threading.Thread(target=_run_cj_open_worker, daemon=True).start()
+
+def _run_cj_open_worker():
+    url = "https://loisparcelp.cjlogistics.com/index.do"
+
+    # 1) cj_focus.ps1로 기존 CJ 탭(다른 탭 뒤에 숨어 있어도) 포커스 + 전체화면 시도
+    if CJ_FOCUS_PS1:
+        try:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-File", CJ_FOCUS_PS1],
+                capture_output=True, text=True, timeout=15
+            )
+            # PS1이 "OK" 출력하면 기존 탭을 찾아 포커스한 것 → 새 탭 안 엶
+            if "OK" in (result.stdout or ""):
+                return
+        except Exception:
+            pass
+
+    # 2) 기존 CJ 탭 없음 → 새 탭으로 열기
+    try:
+        subprocess.Popen(["chrome.exe", "--new-tab", url])
+    except FileNotFoundError:
+        webbrowser.open(url)
+
+def run_map_waybill():
+    if not PYTHON_PATH or not MAP_SCRIPT:
+        messagebox.showerror("오류", "map_waybill.py 를 찾을 수 없습니다.")
+        return
+    subprocess.Popen([PYTHON_PATH, "-X", "utf8", MAP_SCRIPT])
+
+def run_revalidation():
+    live_files = glob.glob(os.path.join(DESKTOP, "*LIVE*.xlsm"))
+    if not live_files:
+        messagebox.showerror("오류", "WORK_LIVE 파일을 찾을 수 없습니다.")
+        return
+    if not PYTHON_PATH or not LIVE_SCRIPT:
+        messagebox.showerror("오류", "20260529-2319.py 를 찾을 수 없습니다.")
+        return
+    subprocess.Popen([PYTHON_PATH, "-X", "utf8", LIVE_SCRIPT,
+                      live_files[0], "LIVE"])
+
+def open_shipment_log():
+    log_path = os.path.join(DESKTOP, "SHIPMENT_LOG.xlsx")
+    if not os.path.isfile(log_path):
+        messagebox.showerror("오류", "SHIPMENT_LOG.xlsx 를 찾을 수 없습니다.")
+        return
+    os.startfile(log_path)
+
+def run_all_channels():
+    # 쇼핑몰별 마스터의 Run_All_Channels_Process 매크로를 단독 실행
+    master = glob.glob(os.path.join(DESKTOP, "*쇼핑몰별*.xlsm"))
+    if not master:
+        messagebox.showerror("오류", "쇼핑몰별 마스터(.xlsm) 파일을 찾을 수 없습니다.")
+        return
+    master_path = master[0]
+    base = os.path.basename(master_path)
+
+    vbs = (
+        'On Error Resume Next\n'
+        'Set xl = GetObject(, "Excel.Application")\n'
+        'On Error GoTo 0\n'
+        'If xl Is Nothing Then\n'
+        '    Set xl = CreateObject("Excel.Application")\n'
+        '    xl.Visible = True\n'
+        'End If\n'
+        'Dim wbTarget\n'
+        'On Error Resume Next\n'
+        'For Each wb In xl.Workbooks\n'
+        '    If InStr(LCase(wb.FullName), LCase("' + base + '")) > 0 Then\n'
+        '        Set wbTarget = wb\n'
+        '        Exit For\n'
+        '    End If\n'
+        'Next\n'
+        'On Error GoTo 0\n'
+        'If wbTarget Is Nothing Then\n'
+        '    Set wbTarget = xl.Workbooks.Open("' + master_path + '")\n'
+        'End If\n'
+        'xl.Run "Run_All_Channels_Process"\n'
+    )
+    vbs_path = os.path.join(DESKTOP, "_run_all_channels.vbs")
+    with open(vbs_path, "w", encoding="utf-8") as f:
+        f.write(vbs)
+    subprocess.Popen(["cscript", "//NoLogo", vbs_path])
+
+# ── UI ───────────────────────────────────────────
+root = tk.Tk()
+root.title("물류 자동화 런처")
+root.geometry("260x380")
+root.resizable(False, False)
+root.attributes("-topmost", True)
+
+tk.Label(root, text="📦 물류 자동화 런처",
+         font=("맑은 고딕", 12, "bold")).pack(pady=(15, 10))
+
+BUTTONS = [
+    ("🏭  전체 공정 실행",     run_all_channels),
+    ("📤  발송 처리",         run_send_process),
+    ("🚚  CJ 사이트 오픈",    run_cj_open),
+    ("🔗  송장 매핑",         run_map_waybill),
+    ("🔄  재검증",            run_revalidation),
+    ("📋  SHIPMENT_LOG 열기", open_shipment_log),
+]
+
+for label, cmd in BUTTONS:
+    tk.Button(
+        root, text=label,
+        width=28, height=2,
+        font=("맑은 고딕", 10),
+        anchor="w", padx=10,
+        command=cmd
+    ).pack(pady=3, padx=15)
+
+tk.Label(root, text="", height=1).pack()
+
+root.mainloop()

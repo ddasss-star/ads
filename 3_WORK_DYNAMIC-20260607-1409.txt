@@ -1,0 +1,491 @@
+﻿Sub BUILD_WORK_DYNAMIC()   ' VER 2.5 (파이썬 후속 공정용 CC열 공백 유지 및 원위치 복구본)
+
+    On Error GoTo ERR_HANDLER
+
+    Dim wsS As Worksheet
+    Dim wsD As Worksheet
+    Dim sh As Worksheet
+
+    Dim lastRow As Long
+    Dim outRow As Long
+
+    Dim r As Long
+    Dim i As Long
+    Dim cc As Long
+    Dim rr As Long
+
+    Dim boxCount As Long
+    Dim bm As Long
+    Dim remainQty As Long
+
+    Dim sheetExists As Boolean
+
+    Dim prevGroupId As String
+    Dim currentGroupId As String
+
+    Dim globalBoxSeq As Long
+    Dim totalGroupBoxes As Long
+    
+    Dim cBox As Long
+    Dim cQty As Double
+
+    Dim tempGroupId As String
+    Dim tempBoxCount As Long
+    
+    ' --- [형식 일치 안 함 오류 차단 전용 가변형 변수 선언] ---
+    Dim tempBQ As Long
+    Dim tempQty As Double
+    Dim tempBM As Double
+    Dim bnCol As Long
+    Dim bwCol As Long
+    Dim checkCol As Long
+    Dim hasExcelError As Boolean
+    Dim colValidation As Long
+    Dim colStatus As Long
+    Dim res As Variant
+    
+    Dim vCheck As Variant
+    Dim v73 As Variant, v78 As Variant, v79 As Variant
+    Dim vr73 As Variant, vr78 As Variant, vr79 As Variant
+    Dim vr68 As Variant, vr71 As Variant
+    Dim v69 As Variant, v71 As Variant, v72 As Variant
+    Dim v12 As Variant, vClean As Variant
+    Dim s73 As String, s78 As String, s79 As String
+    Dim sr73 As String, sr78 As String, sr79 As String
+    Dim s12 As String
+    ' --------------------------------------------------
+    
+    ' --- [추가 변수] 세션 실시간 스캔 및 색상 제어용 ---
+    Dim prevSessionId As String
+    Dim sessionColor As Long
+    prevSessionId = ""
+    sessionColor = RGB(255, 235, 156) ' 기본 연노랑 세팅
+    ' --------------------------------------------------
+    
+    ' === 하단 로직용 딕셔너리 변수 추가 ===
+    Dim dictBMSumQty As Object
+    Dim dictBMCurrentBox As Object
+    Dim dictBMCurrentBoxQty As Object
+    Dim dictRowBoxStart As Object
+    
+    Set dictBMSumQty = CreateObject("Scripting.Dictionary")
+    Set dictBMCurrentBox = CreateObject("Scripting.Dictionary")
+    Set dictBMCurrentBoxQty = CreateObject("Scripting.Dictionary")
+    Set dictRowBoxStart = CreateObject("Scripting.Dictionary")
+    
+    ' ★ 동적 연산 중 발생한 CHECK 상태 저장용 딕셔너리 신설
+    Dim dictRowStatus As Object
+    Set dictRowStatus = CreateObject("Scripting.Dictionary")
+
+    ' =========================
+    ' 속도 최적화
+    ' =========================
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+    Application.EnableEvents = False
+
+    ' ==========================================================
+    ' [소프트코딩] WORK_STATIC 원본 시트 자동 탐색 (타 통합문서 호환)
+    ' ==========================================================
+    Dim wbSub As Workbook
+    Set wsS = Nothing
+    
+    ' ① 현재 파일(DYNAMIC) 내부에 혹시 WORK_STATIC 시트가 있는지 먼저 확인
+    On Error Resume Next
+    Set wsS = ThisWorkbook.Sheets("WORK_STATIC")
+    On Error GoTo ERR_HANDLER
+    
+    ' ② 없다면 현재 열려 있는 다른 모든 파일 중 파일명에 'STATIC'이 포함된 파일에서 탐색
+    If wsS Is Nothing Then
+        For Each wbSub In Workbooks
+            If wbSub.Name Like "*STATIC*.xlsm" Then
+                On Error Resume Next
+                Set wsS = wbSub.Sheets("WORK_STATIC")
+                On Error GoTo ERR_HANDLER
+                If Not wsS Is Nothing Then Exit For
+            End If
+        Next wbSub
+    End If
+    
+    ' ③ 최종적으로 찾지 못했을 경우 안전하게 마감 처리
+    If wsS Is Nothing Then
+        MsgBox "WORK_STATIC 시트를 찾을 수 없습니다." & vbCrLf & _
+               "해당 월의 STATIC 파일이 열려있는지 확인해주세요.", vbCritical, "연결 실패"
+        GoTo SAFE_EXIT
+    End If
+
+    ' ==========================================================
+    ' 대상 시트(WORK_DYNAMIC) 설정 및 초기화 (ThisWorkbook 명시)
+    ' ==========================================================
+    sheetExists = False
+    For Each sh In ThisWorkbook.Worksheets
+        If sh.Name = "WORK_DYNAMIC" Then
+            sheetExists = True
+            Exit For
+        End If
+    Next sh
+
+    If sheetExists = False Then
+        Set wsD = ThisWorkbook.Sheets.Add(After:=ThisWorkbook.Sheets(ThisWorkbook.Sheets.Count))
+        wsD.Name = "WORK_DYNAMIC"
+    Else
+        Set wsD = ThisWorkbook.Sheets("WORK_DYNAMIC")
+    End If
+
+    wsD.Cells.Clear
+    wsS.Rows(1).Copy Destination:=wsD.Rows(1)
+    
+    ' ==========================================================
+    ' ★ 헤더 정의 수정 (CC열은 빈 칸 유지, 파이썬 삽입 대비 원위치 고수)
+    ' ==========================================================
+    wsD.Cells(1, 80).Value = "SOURCE_TYPE"                  ' CB열 (80)
+    wsD.Cells(1, 81).Value = ""                             ' CC열 (81) - 파이썬 진입용 공백 확보
+    wsD.Cells(1, 82).Value = "MAX_BOX_COUNT" & vbLf & "(총박스수)"        ' CD열 (82) - 원위치 복구
+    wsD.Cells(1, 83).Value = "EXTRA_COST" & vbLf & "(추가배송비)"       ' CE열 (83) - 원위치 복구
+    wsD.Cells(1, 84).Value = "추가 배송비" & vbLf & "수금 여부"         ' CF열 (84) - 원위치 복구
+
+    ' ==========================================================================
+    ' ★ 에러 제어 및 검증/상태 열 위치 동적 매핑
+    ' ==========================================================================
+    res = Application.Match("VALIDATION(검증결과)", wsS.Rows(1), 0)
+    If IsError(res) Then colValidation = 77 Else colValidation = CLng(res) ' 기본 BY열(77)
+    
+    res = Application.Match("STATUS(상태값)", wsS.Rows(1), 0)
+    If IsError(res) Then colStatus = 78 Else colStatus = CLng(res)         ' 기본 BZ열(78)
+
+    bnCol = wsS.Range("BN1").Column
+    bwCol = wsS.Range("BW1").Column
+    ' ==========================================================================
+
+    ' =========================
+    ' 마지막 행
+    ' =========================
+    lastRow = wsS.Cells(wsS.Rows.Count, "B").End(xlUp).Row
+
+    outRow = 2
+    prevGroupId = ""
+    globalBoxSeq = 0
+
+    ' =========================
+    ' MAIN LOOP
+    ' =========================
+    For r = 2 To lastRow
+
+        ' ----------------------------------------------------------------------
+        ' ★ BN~BW열 순수 엑셀 에러(#N/A 등) 및 "ERROR" 문자열 더블 체크 (안전 필터)
+        ' ----------------------------------------------------------------------
+        hasExcelError = False
+        For checkCol = bnCol To bwCol
+            vCheck = wsS.Cells(r, checkCol).Value
+            If IsError(vCheck) Then
+                hasExcelError = True
+                Exit For
+            Else
+                If Trim(CStr(vCheck)) = "ERROR" Then
+                    hasExcelError = True
+                    Exit For
+                End If
+            End If
+        Next checkCol
+        ' ----------------------------------------------------------------------
+
+        ' 73번째 열(BU) + 78번째 열(BZ) + 79번째 열(CA: SESSION_ID) 안전 추출 및 그룹 고유 ID 정의
+        v73 = wsS.Cells(r, 73).Value
+        v78 = wsS.Cells(r, 78).Value
+        v79 = wsS.Cells(r, 79).Value
+        
+        If IsError(v73) Then s73 = "ERROR" Else s73 = Trim(CStr(v73))
+        If IsError(v78) Then s78 = "ERROR" Else s78 = Trim(CStr(v78))
+        If IsError(v79) Then s79 = "ERROR" Else s79 = Trim(CStr(v79))
+        
+        currentGroupId = s73 & "|" & s78 & "|" & s79
+
+        ' ----------------------------------------------------------------------
+        ' 루프 돌면서 세션 ID(s79)가 바뀔 때마다 배경 색상을 교대로 스위칭
+        ' ----------------------------------------------------------------------
+        If s79 <> prevSessionId Then
+            If prevSessionId <> "" Then
+                If sessionColor = RGB(255, 235, 156) Then
+                    sessionColor = RGB(198, 239, 206) ' 연노랑이었으면 연그린으로
+                Else
+                    sessionColor = RGB(255, 235, 156) ' 연그린이었으면 연노랑으로
+                End If
+            End If
+            prevSessionId = s79
+        End If
+        ' ----------------------------------------------------------------------
+
+        ' ==========================================================================
+        ' [교체 구역] 수량 기반 박스 분할 및 예외 상황(CHECK) 실시간 판정 로직
+        ' ==========================================================================
+        If currentGroupId <> prevGroupId Then
+
+            prevGroupId = currentGroupId
+
+            ' 그룹 내부 연산용 변수 초기화 (부피 기반 매칭을 위해 수정)
+            Dim curBoxNum As Long
+            curBoxNum = 1
+
+            Dim curBoxUsedVolume As Double
+            curBoxUsedVolume = 0#
+
+            ' 그룹 내의 행들을 위에서 아래로 순차적으로 탐색하며 박스 번호 확정
+            For rr = 2 To lastRow
+                vr73 = wsS.Cells(rr, 73).Value
+                vr78 = wsS.Cells(rr, 78).Value
+                vr79 = wsS.Cells(rr, 79).Value
+                
+                If IsError(vr73) Then sr73 = "ERROR" Else sr73 = Trim(CStr(vr73))
+                If IsError(vr78) Then sr78 = "ERROR" Else sr78 = Trim(CStr(vr78))
+                If IsError(vr79) Then sr79 = "ERROR" Else sr79 = Trim(CStr(vr79))
+                
+                tempGroupId = sr73 & "|" & sr78 & "|" & sr79
+                
+                If tempGroupId = currentGroupId Then
+                    
+                    ' 주문수량 (68) 및 BM (71) 안전 추출
+                    vr68 = wsS.Cells(rr, 68).Value
+
+                    If IsError(vr68) Then
+                        tempQty = 0
+                    ElseIf Trim(CStr(vr68)) = "ERROR" Then
+                        tempQty = 0
+                    ElseIf IsNumeric(vr68) Then
+                        tempQty = CDbl(vr68)
+                    Else
+                        tempQty = 0
+                    End If
+
+                    vr71 = wsS.Cells(rr, 71).Value
+
+                    If IsError(vr71) Then
+                        tempBM = 1
+                    ElseIf Trim(CStr(vr71)) = "ERROR" Then
+                        tempBM = 1
+                    ElseIf IsNumeric(vr71) And Val(CStr(vr71)) > 0 Then
+                        tempBM = CLng(vr71)
+                    Else
+                        tempBM = 1
+                    End If
+
+                    ' 해당 수량이 차지할 정수형 박스 수 계산 (RoundUp 처리)
+                    tempBQ = Application.WorksheetFunction.RoundUp(tempQty / tempBM, 0)
+
+                    ' ------------------------------------------------------------
+                    ' ★ 볼륨 기반 몰아넣기 엔진 코딩
+                    ' ------------------------------------------------------------
+                    ' [분기 1] 단독 배정 (TOTAL_QTY >= BM)
+                    If tempQty >= tempBM Then
+                        If curBoxUsedVolume > 0 Then
+                            curBoxNum = curBoxNum + 1
+                            curBoxUsedVolume = 0#
+                        End If
+                        
+                        dictRowBoxStart(rr) = curBoxNum
+                        curBoxNum = curBoxNum + tempBQ
+                        
+                    ' [분기 2] 합포장 배정 (TOTAL_QTY < BM 일 때만 무조건 1박스에 몰아넣기)
+                    Else
+                        Dim itemVolume As Double
+                        itemVolume = tempQty / tempBM
+                        
+                        ' 현재 박스 잔여 공간에 다 안 들어가면(1.0001 초과) 새 박스 통째로 생성하여 몰아넣음
+                        If curBoxUsedVolume + itemVolume > 1.0001 Then
+                            curBoxNum = curBoxNum + 1
+                            curBoxUsedVolume = 0#
+                            dictRowStatus(rr) = "CHECK" ' 누적 연산 도중 박스가 뒤로 밀렸음을 마킹
+                        End If
+                        
+                        dictRowBoxStart(rr) = curBoxNum
+                        curBoxUsedVolume = curBoxUsedVolume + itemVolume
+                    End If
+                    ' ------------------------------------------------------------
+                End If
+            Next rr
+
+            ' 최종 산출된 이 그룹의 최대 박스 개수 확정
+            totalGroupBoxes = curBoxNum
+            If curBoxUsedVolume = 0# And totalGroupBoxes > 1 Then
+                ' 마지막에 딱 맞아떨어져 공박스 카운트가 하나 올라간 경우 보정
+                totalGroupBoxes = totalGroupBoxes - 1
+            End If
+
+        End If
+
+        ' =========================
+        ' BOX_COUNT / BM / REMAIN_QTY 안전 추출
+        ' =========================
+        v69 = wsS.Cells(r, 69).Value
+        v71 = wsS.Cells(r, 71).Value
+        v72 = wsS.Cells(r, 72).Value
+
+        If IsError(v69) Then
+            boxCount = 1
+        ElseIf Trim(CStr(v69)) = "ERROR" Then
+            boxCount = 1
+        ElseIf IsNumeric(v69) Then
+            boxCount = CLng(v69)
+        Else
+            boxCount = 1
+        End If
+
+        If boxCount < 1 Then boxCount = 1
+
+        If IsError(v71) Then
+            bm = 0
+        ElseIf Trim(CStr(v71)) = "ERROR" Then
+            bm = 0
+        ElseIf IsNumeric(v71) Then
+            bm = CLng(v71)
+        Else
+            bm = 0
+        End If
+
+        If IsError(v72) Then
+            remainQty = 0
+        ElseIf Trim(CStr(v72)) = "ERROR" Then
+            remainQty = 0
+        ElseIf IsNumeric(v72) Then
+            remainQty = CLng(v72)
+        Else
+            remainQty = 0
+        End If
+
+        ' =========================
+        ' 박스 생성 및 출력 (미러링 적용)
+        ' =========================
+        For i = 1 To boxCount
+
+    ' 행 복사
+    wsS.Rows(r).Copy Destination:=wsD.Rows(outRow)
+
+            With wsD
+                Dim actualBoxSeq As Long
+                actualBoxSeq = dictRowBoxStart(r) + (i - 1)
+
+                ' BOX_SEQ 출력
+                .Cells(outRow, 76).Value = CLng(actualBoxSeq)
+
+                ' INNER_QTY 출력
+                If i < boxCount Then
+                    .Cells(outRow, 70).Value = CLng(bm)
+                Else
+                    If remainQty = 0 Then
+                        .Cells(outRow, 70).Value = CLng(bm)
+                    Else
+                        .Cells(outRow, 70).Value = CLng(remainQty)
+                    End If
+                End If
+
+                ' RECEIVER_OUTPUT 출력
+                v12 = wsS.Cells(r, 12).Value
+                If IsError(v12) Then s12 = "ERROR" Else s12 = Trim(CStr(v12))
+                
+                If totalGroupBoxes = 1 Then
+                    .Cells(outRow, 66).Value = s12
+                Else
+                    .Cells(outRow, 66).Value = _
+                        s12 & " [" & _
+                        CLng(actualBoxSeq) & "/" & _
+                        CLng(totalGroupBoxes) & "]"
+                End If
+
+                ' ==================================================================
+                ' SOURCE_TYPE 및 수치 데이터 출력 매핑 (CC열 공백 유지)
+                ' ==================================================================
+                If i = 1 Then
+                    .Cells(outRow, 80).Value = "원본"        ' CB열 (80)
+                Else
+                    .Cells(outRow, 80).Value = "복사"        ' CB열 (80)
+                End If
+
+                ' CC열(81)은 파이썬을 위해 의도적으로 비워둠
+                .Cells(outRow, 82).Value = totalGroupBoxes   ' CD열 (82)에 정확히 대입
+
+                ' ------------------------------------------------------------------
+                ' ★ 사전 차단 필터(엑셀 에러 또는 "ERROR"문자열)에 걸린 행은 강제 BLOCK 주입
+                ' ------------------------------------------------------------------
+                If hasExcelError Then
+                    .Cells(outRow, colValidation).Value = "DB 미매칭 또는 에러(#VALUE!/#N/A)"
+                    .Cells(outRow, colStatus).Value = "BLOCK"
+                End If
+                ' ------------------------------------------------------------------
+                
+                ' ------------------------------------------------------------------
+                ' ★ 동적 연산 예외(혼합 BM 또는 누적 초과) 발생 시 CHECK 주입
+                ' ------------------------------------------------------------------
+                If dictRowStatus.Exists(r) Then
+                    ' 이미 위에서 에러로 인해 BLOCK이 지정된 경우가 아닐 때만 CHECK 기입
+                    If .Cells(outRow, colStatus).Value <> "BLOCK" Then
+                        .Cells(outRow, colStatus).Value = dictRowStatus(r)
+                    End If
+                End If
+                ' ------------------------------------------------------------------
+
+                ' 세션 교대 색상(연노랑/연그린) 실시간 주입 + 정렬 맞춤 (범위 CF열로 복구)
+                With wsD.Range("A" & outRow & ":CF" & outRow)
+                    .VerticalAlignment = xlCenter
+                    .Interior.Color = sessionColor
+                End With
+
+            End With
+            outRow = outRow + 1
+        Next i
+
+    Next r
+
+    ' ==========================================================
+    ' 서식 및 테두리 설정 (최종열 범위 CF열로 복구)
+    ' ==========================================================
+    wsD.Range("A1:BM1").WrapText = True
+
+    With wsD.Range("BN:BT, BW:CF")
+        .WrapText = True
+        .EntireColumn.AutoFit
+    End With
+    
+    With wsD.Range("B:B,CA:CB")
+        .EntireColumn.AutoFit
+    End With
+
+    ' 새로 커스텀 추가된 헤더 가독성 영역 스타일 지정 (CB1 ~ CD1 범위 복구)
+    With wsD.Range("CB1:CD1")
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Interior.Color = RGB(68, 114, 196)
+        .Font.FontStyle = "Bold"
+        .Font.Color = RGB(255, 255, 255)
+    End With
+
+    With wsD.Range("A1:CF" & (outRow - 1)).Borders
+        .LineStyle = xlContinuous
+        .Weight = xlThin
+    End With
+
+    With wsD.Range("CB:CF")
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+    End With
+    
+    With wsD.Range("BO:BO")
+        .WrapText = False
+        .EntireColumn.AutoFit
+    End With
+
+    ' ==========================================================================
+    ' ★ 마우스 우클릭 -> 숨기기(H)와 완벽히 똑같이 작동하는 저격 숨김 로직
+    ' ==========================================================================
+    wsD.Range("C:E,H:I,K:K,M:P,S:S,U:U,W:AF,AI:AI,AK:AO,AW:BM,BS:BX").EntireColumn.Hidden = True
+
+SAFE_EXIT:
+    Application.ScreenUpdating = True
+    Application.Calculation = xlCalculationAutomatic
+    Application.EnableEvents = True
+    Exit Sub
+
+ERR_HANDLER:
+    Application.ScreenUpdating = True
+    Application.Calculation = xlCalculationAutomatic
+    Application.EnableEvents = True
+    MsgBox "오류 발생: " & Err.Description
+End Sub

@@ -1,0 +1,108 @@
+Sub BTN_REVALIDATE_AND_UPLOAD()
+    ' 외길: 재검증 → 택배업로드 반영 → CJ 이동(Y/N)
+    Dim originalPath As String, tempPath As String
+    Dim pythonPath As String, scriptPath As String
+    Dim wsh As Object, fso As Object
+    Dim waitCode As Long
+
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    originalPath = ThisWorkbook.FullName
+    tempPath = Replace(originalPath, ".xlsm", "_TEMP.xlsm")
+
+    ' Python 경로 자동 탐색
+    pythonPath = ""
+    Dim pyPaths(5) As String
+    pyPaths(0) = Environ("LOCALAPPDATA") & "\Programs\Python\"
+    pyPaths(1) = Environ("LOCALAPPDATA") & "\Python\"
+    pyPaths(2) = Environ("APPDATA") & "\Python\"
+    pyPaths(3) = "C:\Python\"
+    pyPaths(4) = "C:\Program Files\Python\"
+    pyPaths(5) = "C:\Program Files (x86)\Python\"
+    Dim pi As Integer, pyFolder As Object, candidate As String
+    For pi = 0 To 5
+        If fso.FolderExists(pyPaths(pi)) Then
+            For Each pyFolder In fso.GetFolder(pyPaths(pi)).SubFolders
+                candidate = pyFolder.Path & "\python.exe"
+                If fso.FileExists(candidate) Then pythonPath = candidate
+            Next pyFolder
+            candidate = pyPaths(pi) & "python.exe"
+            If fso.FileExists(candidate) Then pythonPath = candidate
+        End If
+        If pythonPath <> "" Then Exit For
+    Next pi
+    If pythonPath = "" Then
+        MsgBox "Python을 찾을 수 없습니다.", vbCritical
+        Exit Sub
+    End If
+
+    ' 스크립트 경로 자동 탐색
+    scriptPath = ""
+    Dim scriptName As String
+    scriptName = "20260529-2319.py"
+    Dim baseCandidates(1) As String
+    baseCandidates(0) = Environ("USERPROFILE") & "\PycharmProjects\"
+    baseCandidates(1) = Environ("USERPROFILE") & "\PyCharmMiscProject\"
+    Dim bi As Integer, pyProjFolder As Object, pyFile As Object
+    For bi = 0 To 1
+        If fso.FolderExists(baseCandidates(bi)) Then
+            For Each pyFile In fso.GetFolder(baseCandidates(bi)).Files
+                If LCase(pyFile.Name) = LCase(scriptName) Then scriptPath = pyFile.Path: Exit For
+            Next pyFile
+            If scriptPath = "" Then
+                For Each pyProjFolder In fso.GetFolder(baseCandidates(bi)).SubFolders
+                    For Each pyFile In pyProjFolder.Files
+                        If LCase(pyFile.Name) = LCase(scriptName) Then scriptPath = pyFile.Path: Exit For
+                    Next pyFile
+                    If scriptPath <> "" Then Exit For
+                Next pyProjFolder
+            End If
+        End If
+        If scriptPath <> "" Then Exit For
+    Next bi
+    If scriptPath = "" Then
+        MsgBox "스크립트(" & scriptName & ")를 찾을 수 없습니다.", vbCritical
+        Exit Sub
+    End If
+
+    Set wsh = CreateObject("WScript.Shell")
+
+    ' ① 현재 수정사항 저장 (원본)
+    ThisWorkbook.Save
+
+    ' ② _TEMP로 SaveAs (원본 파일 잠금 해제)
+    Application.DisplayAlerts = False
+    ThisWorkbook.SaveAs Filename:=tempPath, FileFormat:=xlOpenXMLWorkbookMacroEnabled
+    Application.DisplayAlerts = True
+
+    ' ③ 재검증 (Python LIVE) - 원본 대상
+    Application.StatusBar = "재검증 중..."
+    waitCode = wsh.Run("cmd /c """"" & pythonPath & """ -X utf8 """ & scriptPath & """ """ & originalPath & """ ""LIVE""""", 1, True)
+    If waitCode <> 0 Then
+        Application.StatusBar = False
+        MsgBox "재검증 실패! 바탕화면의 python_error.txt를 확인하세요.", vbCritical
+        GoTo ReopenCleanup
+    End If
+
+    ' ④ 택배업로드 반영 (Python UPLOAD) - 원본 대상
+    Application.StatusBar = "택배업로드 반영 중..."
+    waitCode = wsh.Run("cmd /c """"" & pythonPath & """ -X utf8 """ & scriptPath & """ """ & originalPath & """ ""UPLOAD""""", 0, True)
+    Application.StatusBar = False
+    If waitCode <> 0 Then
+        MsgBox "택배업로드 반영 실패! 바탕화면의 python_error.txt를 확인하세요.", vbCritical
+        GoTo ReopenCleanup
+    End If
+
+    MsgBox "재검증 + 택배업로드 반영 완료!", vbInformation
+
+    ' ⑤ CJ 이동 (Y/N)
+    If MsgBox("CJ대한통운 사이트로 이동하시겠습니까?", vbYesNo + vbQuestion, "CJ 이동") = vbYes Then
+        Call BTN_CJ_OPEN
+    End If
+
+ReopenCleanup:
+    ' ⑥ 원본 다시 열고 _TEMP 닫기
+    Application.DisplayAlerts = False
+    Workbooks.Open originalPath
+    ThisWorkbook.Close SaveChanges:=False
+    Application.DisplayAlerts = True
+End Sub

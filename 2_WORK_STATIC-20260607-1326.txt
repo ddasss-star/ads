@@ -1,0 +1,269 @@
+﻿Sub BUILD_WORK_STATIC() ' VER 3.4 (최종 자립형 완제품 버전)
+    On Error GoTo ERR_HANDLER
+
+    Dim wsS As Worksheet
+    Dim lastRow As Long
+    Dim lastCol As Long
+    Dim sessionID As String
+
+    ' ----------------------------------------------------
+    ' ?? [안전장치] 원격 실행 시 주도권을 완전히 나 자신(STATIC 파일)으로 고정
+    ' ----------------------------------------------------
+    ThisWorkbook.Activate
+    ThisWorkbook.Sheets("WORK_STATIC").Activate
+
+    ' =========================
+    ' 속도 최적화
+    ' =========================
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+    Application.EnableEvents = False
+
+    ' ? [변경] 대장 파일이 이미 데이터를 넣어줬으므로, 외부 파일 탐색 및 Clear 코드를 전부 제거했습니다.
+    Set wsS = ThisWorkbook.Sheets("WORK_STATIC")
+
+    ' ? [변경] 대장이 이쁘게 복사해 넣어준 데이터를 기준으로 마지막 행과 열을 파악합니다.
+    lastRow = wsS.Cells(wsS.Rows.Count, "B").End(xlUp).Row
+    lastCol = wsS.Cells(1, wsS.Columns.Count).End(xlToLeft).Column
+
+    ' 2. ? [핵심: Append-only] 기존 세션이 어디까지 분석되었는지 CA열(SESSION_ID) 기준으로 역추적
+    startRow = wsS.Cells(wsS.Rows.Count, "CA").End(xlUp).Row + 1
+
+    ' 만약 CA열에 헤더밖에 없거나 완전히 비어있다면 2행부터 시작
+    If startRow < 2 Then startRow = 2
+
+    ' 데이터 인입 안정성 검사 (새로 추가된 데이터가 없으면 계산 건너뛰고 종료)
+    If startRow > lastRow Then GoTo SAFE_EXIT
+
+    ' 3. ? [기존 세션 보호] 전체 열을 지우지 않고, 이번에 새로 들어온 행의 계산 영역만 초기화
+    wsS.Range("BN" & startRow & ":CA" & lastRow).NumberFormat = "General"
+    wsS.Range("BN" & startRow & ":CA" & lastRow).ClearContents
+
+    ' =========================
+    ' SESSION_ID 생성
+    ' =========================
+    sessionID = Format(Now, "yyyymmdd_hhnnss")
+
+    ' 바로 직전 행(startRow - 1)의 배경색을 확인하여 두 가지 색상을 겹치지 않게 번갈아 지정
+    If startRow = 2 Then
+        sessionColor = RGB(255, 235, 156) ' ① 첫 세션 인입 시: 연노랑 기본 지정
+    Else
+        ' 이전 세션 데이터의 마지막 줄 색상이 연노랑(255, 235, 156)인지 판별
+        If wsS.Cells(startRow - 1, "CA").Interior.Color = RGB(255, 235, 156) Then
+            sessionColor = RGB(198, 239, 206) ' ② 직전이 연노랑이었으면 이번엔 연그린
+        Else
+            sessionColor = RGB(255, 235, 156) ' ① 직전이 연그린(혹은 없음)이었다면 다시 연노랑
+        End If
+    End If
+
+    ' =========================
+    ' BN~BZ 헤더 생성 (기존 로직 100% 유지)
+    ' =========================
+    wsS.Range("BN1").Value = "RECEIVER_OUTPUT" & vbLf & "(수취인명)"
+    wsS.Range("BO1").Value = "상품명"
+    wsS.Range("BP1").Value = "TOTAL_QTY" & vbLf & "(주문수량)"
+    wsS.Range("BQ1").Value = "BOX_COUNT" & vbLf & "(박스개수)"
+    wsS.Range("BR1").Value = "INNER_QTY" & vbLf & "(내품수량)"
+    wsS.Range("BS1").Value = "BM" & vbLf & "(최대수량)"
+    wsS.Range("BT1").Value = "REMAIN_QTY" & vbLf & "(나머지)"
+    wsS.Range("BU1").Value = "GROUP_ID" & vbLf & "(합포장그룹ID)"
+    wsS.Range("BV1").Value = "PRODUCT_KEY" & vbLf & "(상품옵션)"
+    wsS.Range("BW1").Value = "UNIT_QTY"
+    wsS.Range("BX1").Value = "BOX_SEQ" & vbLf & "(박스번호)"
+    wsS.Range("BY1").Value = "VALIDATION" & vbLf & "(검증결과)"
+    wsS.Range("BZ1").Value = "STATUS" & vbLf & "(상태값)"
+    wsS.Range("CA1").Value = "SESSION_ID"
+    
+    ' ? 이번에 새로 추가된 타겟 범위에만 신규 세션 ID 부여
+    wsS.Range("CA" & startRow & ":CA" & lastRow).Value = sessionID
+
+    ' =========================
+    ' ? [추가] "데이터" 시트를 가진 워크북을 열린 파일 중에서 동적 탐색
+    ' =========================
+    Dim wbMaster As Workbook
+    Dim dataRef As String
+    Dim wb As Workbook
+
+    For Each wb In Workbooks
+        On Error Resume Next
+        If Not wb.Sheets("데이터") Is Nothing Then
+            Set wbMaster = wb
+        End If
+        On Error GoTo ERR_HANDLER
+    Next wb
+
+    If wbMaster Is Nothing Then
+        MsgBox "열린 워크북 중 [데이터] 시트를 찾을 수 없습니다.", vbCritical, "참조 실패"
+        GoTo SAFE_EXIT
+    End If
+
+    ' 파일명/경로가 바뀌어도 항상 현재 실제 경로로 수식 조합
+    dataRef = "'" & wbMaster.Path & "\[" & wbMaster.Name & "]데이터'!A:K"
+
+    ' =========================
+    ' 수식 주입 영역
+    ' =========================
+
+    ' BU, BV 먼저 값으로 확정
+    wsS.Range("BU2:BU" & lastRow).Formula = "=L2&AP2&AR2&AS2"
+    wsS.Range("BV2:BV" & lastRow).Formula = "=Q2&T2"
+
+    ' ? BV 강제 계산 (Manual 모드이므로 VLOOKUP 키값 먼저 확정)
+    wsS.Range("BV2:BV" & lastRow).Calculate
+
+    ' ? [핵심 교체] 데이터!A:K 수식 대신 VBA가 직접 연산 → 값만 기록
+    ' → 외부링크 resolve 자체가 발생하지 않음
+    Dim wsDat As Worksheet
+    Dim wbCheck As Workbook
+
+    ' 열린 워크북 중 "데이터" 시트 탐색
+    For Each wbCheck In Workbooks
+        On Error Resume Next
+        Set wsDat = wbCheck.Sheets("데이터")
+        On Error GoTo ERR_HANDLER
+        If Not wsDat Is Nothing Then Exit For
+    Next wbCheck
+
+    If wsDat Is Nothing Then
+        MsgBox "[데이터] 시트를 찾을 수 없습니다.", vbCritical, "참조 실패"
+        GoTo SAFE_EXIT
+    End If
+
+    Dim i As Long
+    Dim lookupKey As String
+    Dim datRange As Range
+    Set datRange = wsDat.Range("A:K")
+
+    ' =========================
+    ' 수식 주입 영역 (? startRow부터 lastRow까지만 정밀 타격)
+    ' =========================
+
+    ' BU, BV 수식 주입 후 계산 확정
+    wsS.Range("BU" & startRow & ":BU" & lastRow).Formula = "=L" & startRow & "&AP" & startRow & "&AR" & startRow & "&AS" & startRow
+    wsS.Range("BV" & startRow & ":BV" & lastRow).Formula = "=Q" & startRow & "&T" & startRow
+    wsS.Range("BV" & startRow & ":BV" & lastRow).Calculate
+
+    ' ? 신규 데이터 행에 대해서만 VLOOKUP 직접 연산 후 값 주입
+    For i = startRow To lastRow
+        lookupKey = wsS.Cells(i, "BV").Value
+
+        wsS.Cells(i, "BW").Value = SafeVLookup(lookupKey, datRange, 6)
+        wsS.Cells(i, "BS").Value = SafeVLookup(lookupKey, datRange, 7)
+        wsS.Cells(i, "BO").Value = SafeVLookup(lookupKey, datRange, 5)
+
+        On Error GoTo ERR_HANDLER
+    Next i
+
+    ' 나머지는 같은 시트 내부 참조만 하므로 수식 그대로 유지
+    wsS.Range("BP2:BP" & lastRow).Formula = "=BW2*V2"
+    wsS.Range("BQ2:BQ" & lastRow).Formula = "=IF(OR(BS2="""",BS2=""ERROR""),1,ROUNDUP(BP2/BS2,0))"
+    wsS.Range("BT2:BT" & lastRow).Formula = "=IF(OR(BS2="""",BS2=""ERROR""),0,MOD(BP2,BS2))"
+    wsS.Range("BX2:BX" & lastRow).Value = 1
+    wsS.Range("BR2:BR" & lastRow).Formula = "=IF(BX2<BQ2,BS2,IF(BT2=0,BS2,BT2))"
+    wsS.Range("BN2:BN" & lastRow).Formula = "=IF(BQ2=1,L2,L2&BX2)"
+    wsS.Range("BY2:BY" & lastRow).Formula = _
+        "=IF(BV2="""",""BLOCK:상품없음"",IF(COUNTIF(BN2:BW2,""ERROR"")>0,""BLOCK:DB 미매칭 또는 에러"",""""))"
+    wsS.Range("BZ2:BZ" & lastRow).Formula = "=IF(BY2="""",""NORMAL"",""BLOCK"")"
+
+    ' =========================
+    ' 수식 강제 계산
+    ' =========================
+    Application.Calculate
+    DoEvents
+
+    ' ==========================================================
+    ' 디자인 및 서식 맞춤 영역 (기존 스타일 유지)
+    ' ==========================================================
+    wsS.Range("A1:B1,G1:G1,J1:J1,L1:L1,AG1:AG1,AH1:AH1,AJ1:AJ1,AP1:AV1").WrapText = True
+
+    ' ?? [핵심 수정] 이번에 새로 들어온 세션 행 범위 전체(A열~CA열)에 고유 교대 색상 및 정렬 주입
+    With wsS.Range("A" & startRow & ":CA" & lastRow)
+        .VerticalAlignment = xlCenter
+        .Interior.Color = sessionColor ' 자동으로 스위칭된 RGB 색상 채우기
+    End With
+        
+    With wsS.Range("A" & startRow & ":CA" & lastRow).Borders
+        .LineStyle = xlContinuous
+        .Weight = xlThin
+    End With
+    
+    With wsS.Range("B:B, AU:AU")
+        .WrapText = False
+        .EntireColumn.AutoFit
+    End With
+
+    With wsS.Range("BN:CA")
+        .WrapText = True
+        .EntireColumn.AutoFit
+    End With
+
+    With wsS.Range("A1:CA1")
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Interior.Color = RGB(68, 114, 196)
+        .Font.FontStyle = "Bold"
+        .Font.Color = RGB(255, 255, 255)
+    End With
+
+    ' ?? [디테일 수정] 데이터 맨 마지막 줄까지 테두리가 이쁘게 채워지도록 lastRow로 딱 맞췄습니다.
+    With wsS.Range("A1:CA" & lastRow).Borders
+        .LineStyle = xlContinuous
+        .Weight = xlThin
+    End With
+
+    With wsS.Range("BY:CA")
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+    End With
+
+    ' ==========================================================
+    ' ? [핵심 변경] L열 정렬 조건 분기
+    ' ==========================================================
+    ' 상단 전체 데이터를 정렬하면 기존 세션이 섞이므로,
+    ' 이번에 새로 들어온 [신규 데이터 블록] 내부에서만 L열 기준으로 정렬을 수행합니다.
+    wsS.Range("A" & startRow & ":CA" & lastRow).Sort _
+        Key1:=wsS.Range("L" & startRow), _
+        Order1:=xlAscending, _
+        Header:=xlNo
+
+    With wsS.Range("BO:BO,BU:BU,BV:BV")
+        .WrapText = False
+    End With
+
+    ' ? [추가] 모든 작업 완료 후, 특정 영역에 포커스가 박혀있지 않도록 선택 영역 깔끔하게 해제
+    wsS.Range("A1").Select
+
+SAFE_EXIT:
+    wsS.Calculate
+    Application.ScreenUpdating = True
+    Application.Calculation = xlCalculationAutomatic
+    Application.EnableEvents = True
+    Set wsS = Nothing
+    Exit Sub
+
+ERR_HANDLER:
+    Application.ScreenUpdating = True
+    Application.Calculation = xlCalculationAutomatic
+    Application.EnableEvents = True
+    MsgBox "오류 발생" & vbCrLf & "번호: " & Err.Number & vbCrLf & "내용: " & Err.Description
+End Sub
+
+Private Function SafeVLookup(lookupKey As String, datRange As Range, colIndex As Long) As Variant
+
+    Dim v As Variant
+
+    On Error Resume Next
+    v = Application.WorksheetFunction.VLookup(lookupKey, datRange, colIndex, False)
+
+    If Err.Number <> 0 Then
+        SafeVLookup = "ERROR"
+        Err.Clear
+    ElseIf Trim(CStr(v)) = "" Then
+        SafeVLookup = "ERROR"
+    Else
+        SafeVLookup = v
+    End If
+
+    On Error GoTo 0
+
+End Function
