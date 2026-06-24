@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+output/
+경쟁사_히스토리.json
+경쟁사분석_*.xlsx
