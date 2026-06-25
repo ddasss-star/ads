@@ -37,9 +37,39 @@ _HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
-    "Accept-Language": "ko-KR,ko;q=0.9",
-    "Referer": "https://search.shopping.naver.com/",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8",
+    "Accept-Encoding": "gzip, deflate, br",
+    "Connection": "keep-alive",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-User": "?1",
 }
+
+_session = None
+
+
+def _get_session():
+    """세션 생성 후 네이버 쇼핑 메인을 먼저 방문해 쿠키를 확보."""
+    global _session
+    if _session is not None:
+        return _session
+
+    _session = requests.Session()
+    _session.headers.update(_HEADERS)
+
+    # 쿠키 워밍업 — 메인 페이지 방문
+    try:
+        _session.get("https://shopping.naver.com/", timeout=10)
+        time.sleep(1)
+        _session.get("https://search.shopping.naver.com/", timeout=10)
+        time.sleep(1)
+    except Exception:
+        pass
+
+    return _session
 
 
 # ---------------------------------------------------------------------------
@@ -55,6 +85,7 @@ def search_naver_shopping(keyword, top_n=20):
             {rank, name, store, price, review_count, rating, category, link}
         ]
     """
+    sess = _get_session()
     results = []
     page_size = 40
     page = 1
@@ -69,7 +100,11 @@ def search_naver_shopping(keyword, top_n=20):
         time.sleep(DELAY)
 
         try:
-            resp = requests.get(url, headers=_HEADERS, timeout=15)
+            sess.headers["Referer"] = (
+                "https://search.shopping.naver.com/search/all"
+                f"?query={requests.utils.quote(keyword)}"
+            )
+            resp = sess.get(url, timeout=15)
             resp.raise_for_status()
         except Exception as e:
             print(f"  요청 실패: {e}")
