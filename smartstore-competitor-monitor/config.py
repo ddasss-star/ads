@@ -16,8 +16,7 @@ MONITOR_INTERVAL_HOURS = 6
 REQUEST_DELAY_SECONDS = 1.5
 
 # 보고서 저장 경로
-# Windows: r"C:\Users\Administrator\Desktop"
-OUTPUT_DIR = os.environ.get("MONITOR_OUTPUT_DIR", "./output")
+OUTPUT_DIR = os.environ.get("MONITOR_OUTPUT_DIR", r"C:\Users\Administrator\Desktop")
 
 # =============================================================================
 # 리뷰→판매량 전환 계수
